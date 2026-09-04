@@ -18,8 +18,13 @@ type line struct {
 	start int
 }
 
-// ChunkDocument splits src into chunks, opening a new chunk at every ATX
-// heading. Offsets are byte positions in the original source.
+type span struct {
+	start int
+	end   int
+}
+
+// ChunkDocument splits src into chunks of at most maxChars bytes, opening a
+// new chunk at every ATX heading.
 func ChunkDocument(path, src string, maxChars int) []Chunk {
 	if maxChars < 1 {
 		maxChars = 1
@@ -61,7 +66,72 @@ func ChunkDocument(path, src string, maxChars int) []Chunk {
 	}
 	emit(len(src))
 
-	return base
+	out := make([]Chunk, 0, len(base))
+	for _, c := range base {
+		out = append(out, splitChunk(c, maxChars)...)
+	}
+	return out
+}
+
+// splitChunk breaks an oversized chunk on blank lines, keeping paragraphs
+// whole when they already fit.
+func splitChunk(c Chunk, maxChars int) []Chunk {
+	if c.Chars <= maxChars {
+		return []Chunk{c}
+	}
+	out := make([]Chunk, 0, 4)
+	curStart := -1
+	curEnd := 0
+	for _, p := range paragraphs(c.Text) {
+		if curStart >= 0 && p.end-curStart > maxChars {
+			out = append(out, makeChunk(c, curStart, curEnd))
+			curStart = -1
+		}
+		if curStart < 0 {
+			curStart = p.start
+		}
+		curEnd = p.end
+	}
+	if curStart >= 0 {
+		out = append(out, makeChunk(c, curStart, curEnd))
+	}
+	if len(out) == 0 {
+		return []Chunk{c}
+	}
+	return out
+}
+
+func makeChunk(parent Chunk, start, end int) Chunk {
+	raw := parent.Text[start:end]
+	text := strings.Trim(raw, " \t\r\n")
+	lead := len(raw) - len(strings.TrimLeft(raw, " \t\r\n"))
+	return Chunk{
+		Path:    parent.Path,
+		Heading: parent.Heading,
+		Level:   parent.Level,
+		Start:   parent.Start + start + lead,
+		End:     parent.Start + start + lead + len(text),
+		Chars:   len(text),
+		Text:    text,
+	}
+}
+
+func paragraphs(s string) []span {
+	out := make([]span, 0, 8)
+	start := 0
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == '\n' && s[i+1] == '\n' {
+			if i > start {
+				out = append(out, span{start, i})
+			}
+			start = i + 2
+			i++
+		}
+	}
+	if start < len(s) {
+		out = append(out, span{start, len(s)})
+	}
+	return out
 }
 
 func scanLines(src string) []line {
